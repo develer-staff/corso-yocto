@@ -1,0 +1,218 @@
+#!/bin/bash
+
+# Short-Description: Flash the Xxx system
+
+set -eu
+
+log () {
+    echo -n "** ${1}"
+}
+
+err () {
+    echo -e "\n\e[1m!! $1 \e[m"
+}
+
+spin() {
+    pid=$! # Process Id of the previous running command
+    while kill -0 $pid 2>/dev/null
+    do
+      printf '.'
+      sleep 1
+    done
+    echo
+}
+
+MACHINE="xxx"
+
+UBOOT=""
+BOOTSCRIPT="bootscript"
+BOOTSCRIPT_MAIN="bootscript-main"
+BOOTSCRIPT_REC="bootscript-recovery"
+KERNEL="zImage"
+DTBS="imx6dl-seco_uQ7_J_A75.dtb"
+ROOTFS="core-image-xxx-${MACHINE}.tar.gz"
+RECOVERY="core-image-xxx-recovery-${MACHINE}.tar.gz"
+
+XXXAPP="xxx-app.tgz"
+XXXREC="xxx-recovery.tgz"
+
+# Logical partitions - start from 5
+BOOTRECPART="p5"
+RECPART="p6"
+BOOTMAINPART="p7"
+MAINPART="p8"
+DATAPART="p9"
+USERPART="p10"
+
+MNTDIR="/mnt/"
+EMMCMNTDIR="/media/"
+
+SDDEV="/dev/sda"
+
+check_recovery() {
+    log "Keep the RECOVERY button pressed for at least one second to stop flashing"
+
+    for i in $(seq 0 4); do
+        if [ x"0" = x"$(cat /run/pinctrl/recovery_btn)" ]; then
+            echo "Exiting..."
+            exit 0
+        fi
+        sleep 1
+    done
+}
+
+flash() {
+    # Look for eMMC
+    if [ -e "/dev/mmcblk0boot0" ]; then
+        EMMCDEV="/dev/mmcblk0"
+        EMMCNAME="mmcblk0"
+    else
+        EMMCDEV="/dev/mmcblk1"
+        EMMCNAME="mmcblk1"
+    fi
+
+    # Make sure the devices exist
+    [ -e $EMMCDEV -a -e $SDDEV ] || { err "Can't find eMMC or flashing device!"; exit 1; }
+
+    # Mount the flashing device
+    mount -o ro "${SDDEV}3" "$MNTDIR"
+
+    for file in $UBOOT $BOOTSCRIPT_MAIN $BOOTSCRIPT_REC $KERNEL $ROOTFS $RECOVERY $XXXAPP $XXXREC; do
+        [ ! -f "${MNTDIR}/${file}" ] && { err "${file} not found"; exit 1; }
+    done
+
+    log "Partitioning SD card" && echo
+    dd if=/dev/zero of="${EMMCDEV}" bs=512 count=1k
+    cat << EOF | fdisk "${EMMCDEV}"
+o
+n
+e
+1
+
+
+n
+
++50M
+n
+
++300M
+n
+
++50M
+n
+
++650M
+n
+
++2000M
+n
+
+
+w
+q
+EOF
+
+    log "Formatting SD card" && echo
+    mkfs.ext2 "${EMMCDEV}p5"  >/dev/null 2>&1
+    mkfs.ext4 "${EMMCDEV}p6"  >/dev/null 2>&1
+    mkfs.ext2 "${EMMCDEV}p7"  >/dev/null 2>&1
+    mkfs.ext4 "${EMMCDEV}p8"  >/dev/null 2>&1
+    mkfs.ext4 "${EMMCDEV}p9"  >/dev/null 2>&1
+    mkfs.ext4 "${EMMCDEV}p10" >/dev/null 2>&1
+
+    if cat /proc/cpuinfo | grep -E "processor[[:space:]]+: 1"; then
+      echo "Using dual bootloader..."
+      UBOOT="u-boot.imx-2x512M"
+    else
+      echo "Using solo bootloader..."
+      UBOOT="u-boot.imx-1x256M"
+    fi
+
+    log "Writing bootloader" && echo
+    echo 0 > /sys/block/"${EMMCNAME}boot0"/force_ro
+    echo 0 > /sys/block/"${EMMCNAME}boot1"/force_ro
+    dd if=/dev/zero of="${EMMCDEV}boot0" bs=512 || true
+    dd if=/dev/zero of="${EMMCDEV}boot1" bs=512 || true
+    dd if="${MNTDIR}${UBOOT}" of="${EMMCDEV}" bs=512 seek=2
+
+    log "Creating default configuration"
+    ( mount ${EMMCDEV}${USERPART} "${EMMCMNTDIR}" && mkdir "${EMMCMNTDIR}/xxx" &&
+      cp "${MNTDIR}${BOOTSCRIPT_MAIN}" "${MNTDIR}${BOOTSCRIPT_REC}" "${EMMCMNTDIR}" &&
+      cp "${MNTDIR}${BOOTSCRIPT_MAIN}" "${EMMCMNTDIR}${BOOTSCRIPT}" &&
+      ( cp "${MNTDIR}Config.ini" "${EMMCMNTDIR}/xxx/Config.ini" || : ) &&
+      ( cp "${MNTDIR}ConfigC.ini" "${EMMCMNTDIR}/xxx/ConfigC.ini" || : ) &&
+      umount "${EMMCMNTDIR}" ) & spin
+
+    log "Creating main boot partition"
+    ( mount ${EMMCDEV}${BOOTMAINPART} "${EMMCMNTDIR}" &&
+      cp "${MNTDIR}${KERNEL}" "${MNTDIR}${DTBS}" "${EMMCMNTDIR}" &&
+      umount "${EMMCMNTDIR}" ) & spin
+
+    log "Creating recovery boot partition"
+    ( mount ${EMMCDEV}${BOOTRECPART} "${EMMCMNTDIR}" &&
+      cp "${MNTDIR}${KERNEL}" "${MNTDIR}${DTBS}" "${EMMCMNTDIR}" &&
+      umount "${EMMCMNTDIR}" ) & spin
+
+    log "Creating main rootfs"
+    ( mount ${EMMCDEV}${MAINPART} "${EMMCMNTDIR}" &&
+      tar xf "${MNTDIR}${ROOTFS}" -C "${EMMCMNTDIR}" &&
+      ln -sf "/opt/boot.sh" "${EMMCMNTDIR}/usr/bin/b2qt" &&
+      umount "${EMMCMNTDIR}" ) & spin
+
+    log "Creating recovery rootfs"
+    ( mount ${EMMCDEV}${RECPART} "${EMMCMNTDIR}" &&
+      tar xf "${MNTDIR}${RECOVERY}" -C "${EMMCMNTDIR}" &&
+      ln -sf "/opt/boot.sh" "${EMMCMNTDIR}/usr/bin/b2qt" &&
+      umount "${EMMCMNTDIR}" ) & spin
+
+    log "Creating data partition"
+    ( mount ${EMMCDEV}${DATAPART} "${EMMCMNTDIR}" &&
+      mkdir -p "${EMMCMNTDIR}/userdata" &&
+      umount "${EMMCMNTDIR}" ) & spin
+
+    log "Installing Xxx application"
+    ( mount ${EMMCDEV}${DATAPART} "${EMMCMNTDIR}" &&
+      tar xzf "${MNTDIR}${XXXAPP}" -C "${EMMCMNTDIR}" &&
+      umount "${EMMCMNTDIR}" ) & spin
+
+    log "Installing Xxx recovery"
+    ( mount ${EMMCDEV}${RECPART} "${EMMCMNTDIR}" &&
+      mkdir -p "${EMMCMNTDIR}/opt" &&
+      tar xzf "${MNTDIR}${XXXREC}" -C "${EMMCMNTDIR}/opt" &&
+      umount "${EMMCMNTDIR}" ) & spin
+
+    log "Unmount USB"
+    ( umount "${MNTDIR}" ) & spin
+    
+    log "Relocation rpm DB"
+    ( mount ${EMMCDEV}${RECPART} "${EMMCMNTDIR}" &&
+      rm -rf "${EMMCMNTDIR}/var/lib/rpm" &&
+      umount "${EMMCMNTDIR}" &&
+      mount ${EMMCDEV}${DATAPART} "${EMMCMNTDIR}" &&
+      mount ${EMMCDEV}${MAINPART} "${MNTDIR}" &&
+      mv "${MNTDIR}/var/lib/rpm" "${EMMCMNTDIR}/" &&
+      umount "${EMMCMNTDIR}" &&
+      umount "${MNTDIR}" ) & spin  
+
+    log "Syncing"
+    ( sync ) & spin
+
+
+    log "All done!" ; echo
+}
+
+case "$1" in
+        start)
+                echo "Flashing Xxx..."
+                check_recovery
+                flash
+                sync
+                reboot
+                ;;
+        *)
+                echo "usage: $0 start" >&2
+                exit 1
+                ;;
+esac
+
+exit 0
