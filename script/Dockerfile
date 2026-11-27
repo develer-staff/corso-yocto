@@ -4,7 +4,7 @@ RUN apt-get update \
     && apt-get install --no-install-recommends --yes coreutils gawk wget git-core diffstat unzip \
     gcc-multilib g++-multilib build-essential chrpath socat cpio python python3 python3-pip python3-pexpect \
     xz-utils debianutils iputils-ping python3-git python3-jinja2 texinfo lsb-release locales file \
-    libssl-dev libcrypto++-dev zstd liblz4-tool xxd lzop ifupdown iproute2 sudo iptables \
+    libssl-dev libcrypto++-dev zstd liblz4-tool xxd lzop ifupdown iproute2 sudo iptables tmux \
     && apt-get clean \
     && rm -rf /root/.cache \
     && rm -rf /var/lib/apt/lists/* \
