@@ -1,0 +1,86 @@
+#!/bin/bash
+
+# script/make-release
+# Creates a compressed archive containing the BSP image for easier distribution
+
+set -eu
+
+# format the text to be bold
+bold_echo(){
+    echo -e "\033[1m$1\033[0m" | fmt
+}
+
+# verify the checksum of the data compressed in the .zip archive to make sure it is not corrupted
+verify_archive(){
+    MD5_IMG=$(md5sum $BSPIMG | awk '{print $1;}')
+    MD5_ZIP=$(unzip -p $OUTFILE | md5sum | awk '{print $1;}')
+
+    if [ "$MD5_IMG" != "$MD5_ZIP" ]; then
+        echo ""
+        bold_echo "ERROR: zipping operation failed, try again"
+        echo ""
+        exit 1
+    fi
+}
+
+
+print_help(){
+    echo "Description: Create a zip archive containing the BSP image"
+    echo ""
+    echo "Usage: $0 [OPTION]...[ARG]"
+    echo ""
+    echo "Options:"
+    bold_echo "\t-o, --output"
+    echo -e "\t\tOutput zip file (default is 'release_image.zip')" | fmt
+    echo ""
+    bold_echo "\t-i, --img"
+    echo -e "\t\tPath of the release image (default is 'build/tmp/deploy/images/qemudeveler/core-image-develer-qemudeveler.ext4')" | fmt
+    echo ""
+    bold_echo "\t-h, --help"
+    echo -e "\t\tPrint this help message" | fmt
+}
+
+
+# if [ $# -eq 0 ]; then
+#     print_help
+#     exit 1
+# fi
+
+arguments=($@)
+BSPIMG="build/tmp/deploy/images/qemudeveler/core-image-develer-qemudeveler.ext4"
+OUTFILE="release_image.zip"
+for i in ${!arguments[@]}; do
+    case "${arguments[i]}" in
+     "-o"|"--output")
+        OUTFILE="${arguments[i + 1]}"
+        ;;
+     "-i"|"--img")
+        BSPIMG="${arguments[i + 1]}"
+        ;;
+    "-h"|"--help"|-*)
+        print_help
+        exit 1
+        ;;
+    esac
+done
+
+
+cd "$(dirname "${0}")/../"
+
+echo ""
+bold_echo "Generating compressed archive..."
+echo ""
+
+zip -j "${OUTFILE}" $BSPIMG
+
+sync
+
+echo ""
+bold_echo "Verifying checksum..."
+echo ""
+
+verify_archive
+
+echo ""
+bold_echo "Release archive is ready!"
+echo ""
